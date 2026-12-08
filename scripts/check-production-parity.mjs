@@ -1,4 +1,5 @@
 import { evaluateDeployment } from './deployment-parity.mjs'
+import { findLiveDeployment } from './vercel-production-deployments.mjs'
 
 // Read-only observer. Requires VERCEL_TOKEN and VERCEL_PROJECT_ID as runtime
 // environment, not CLI arguments or repository values. Never prints the token.
@@ -39,22 +40,23 @@ if (!token || !project || !host) {
     url.searchParams.set('target', 'production')
     url.searchParams.set('limit', '30')
     if (team) url.searchParams.set('teamId', team)
-    const result = await json(url.toString(), { authorization: `Bearer ${token}` })
-    // An observed READY deployment proves promotion only when its alias matches
-    // the configured public host. A deployment list alone is not live proof.
-    const normalizedHost = host.replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
-    const matchesHost = d => (Array.isArray(d.alias) ? d.alias : []).some(a => typeof a === 'string' && a.toLowerCase() === normalizedHost)
-    const deployments = (result.deployments ?? []).filter(d => d.state === 'READY' && matchesHost(d))
-    deployments.sort((a, b) => (b.ready ?? b.created ?? 0) - (a.ready ?? a.created ?? 0))
-    const observed = deployments[0]
+    const headers = { authorization: `Bearer ${token}` }
+    const observed = await findLiveDeployment({
+      host,
+      list: cursor => {
+        const pageUrl = new URL(url)
+        if (cursor !== undefined) pageUrl.searchParams.set('until', String(cursor))
+        return json(pageUrl.toString(), headers)
+      },
+    })
     if (observed) {
-      const details = await json(`https://api.vercel.com/v13/deployments/${encodeURIComponent(observed.uid)}${team ? `?teamId=${encodeURIComponent(team)}` : ''}`, { authorization: `Bearer ${token}` })
+      const details = await json(`https://api.vercel.com/v13/deployments/${encodeURIComponent(observed.uid)}${team ? `?teamId=${encodeURIComponent(team)}` : ''}`, headers)
       production = {
         sha: sha(details.gitSource?.sha ?? details.meta?.githubCommitSha),
         deployedAt: Number.isFinite(details.ready) ? new Date(details.ready).toISOString() : null,
       }
     } else {
-      productionError = [productionError, 'No READY production deployment matching the configured host in the returned deployment window'].filter(Boolean).join('; ')
+      productionError = [productionError, 'No READY production deployment matching the configured host after exhausting Vercel deployment pages'].filter(Boolean).join('; ')
     }
   } catch (error) {
     productionError = [productionError, `Vercel read failed: ${error.message}`].filter(Boolean).join('; ')
