@@ -7,7 +7,6 @@ const project = process.env.VERCEL_PROJECT_ID
 const team = process.env.VERCEL_TEAM_ID
 const host = process.env.FESTPLAN_PRODUCTION_HOST
 const githubToken = process.env.GITHUB_TOKEN
-const mainRef = process.env.GITHUB_SHA || null
 
 async function json(url, headers) {
   const response = await fetch(url, { headers, signal: AbortSignal.timeout(15000) })
@@ -16,7 +15,7 @@ async function json(url, headers) {
 }
 const sha = value => /^[a-f0-9]{40}$/i.test(value ?? '') ? value : null
 const started = new Date().toISOString()
-let main = { sha: sha(mainRef), committedAt: null }
+let main = { sha: null, committedAt: null }
 let production = null
 let productionError = null
 try {
@@ -44,7 +43,7 @@ if (!token || !project || !host) {
     // An observed READY deployment proves promotion only when its alias matches
     // the configured public host. A deployment list alone is not live proof.
     const normalizedHost = host.replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
-    const matchesHost = d => (d.alias ?? []).some(a => a.toLowerCase() === normalizedHost)
+    const matchesHost = d => (Array.isArray(d.alias) ? d.alias : []).some(a => typeof a === 'string' && a.toLowerCase() === normalizedHost)
     const deployments = (result.deployments ?? []).filter(d => d.state === 'READY' && matchesHost(d))
     deployments.sort((a, b) => (b.ready ?? b.created ?? 0) - (a.ready ?? a.created ?? 0))
     const observed = deployments[0]
@@ -52,7 +51,7 @@ if (!token || !project || !host) {
       const details = await json(`https://api.vercel.com/v13/deployments/${encodeURIComponent(observed.uid)}${team ? `?teamId=${encodeURIComponent(team)}` : ''}`, { authorization: `Bearer ${token}` })
       production = {
         sha: sha(details.gitSource?.sha ?? details.meta?.githubCommitSha),
-        deployedAt: new Date(details.ready ?? details.created).toISOString(),
+        deployedAt: Number.isFinite(details.ready) ? new Date(details.ready).toISOString() : null,
       }
     } else {
       productionError = [productionError, 'No READY production deployment matching the configured host in the returned deployment window'].filter(Boolean).join('; ')
