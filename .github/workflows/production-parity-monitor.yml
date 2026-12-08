@@ -1,0 +1,36 @@
+name: Production parity monitor
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */2 * * *'
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: festplan-production-parity-monitor
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Observe production and route confirmed lag
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL_TEAM_ID: ${{ vars.VERCEL_TEAM_ID }}
+          FESTPLAN_PRODUCTION_HOST: ${{ vars.FESTPLAN_PRODUCTION_HOST }}
+          FESTPLAN_DEPLOY_OPERATOR: festplan-deploy-operator
+        run: node scripts/run-production-parity-monitor.mjs
