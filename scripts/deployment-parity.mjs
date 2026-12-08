@@ -16,12 +16,16 @@ export function evaluateDeployment({ main, production, now = Date.now(), owner =
   const deployedAt = iso(production?.deployedAt)
   const committedAt = iso(main?.committedAt)
   const parity = !mainSha || !productionSha ? 'UNKNOWN' : mainSha === productionSha ? 'MATCH' : 'DIFFERENT'
-  const nowMs = typeof now === 'number' ? now : dateMs(now)
-  // Evidence of lag means the newer main commit predates our window, and
-  // production's observed promotion is older than that commit.
-  const provableLag = parity === 'DIFFERENT' && committedAt && deployedAt &&
-    nowMs !== null && nowMs - Date.parse(committedAt) > 2 * 60 * 60 * 1000 &&
-    Date.parse(deployedAt) < Date.parse(committedAt)
+  const nowMs = typeof now === 'number' && Number.isFinite(now) ? now : dateMs(now)
+  const deployedMs = deployedAt === null ? null : Date.parse(deployedAt)
+  const committedMs = committedAt === null ? null : Date.parse(committedAt)
+  // A different live SHA and elapsed time since the last observed READY promotion
+  // prove stale production only after valid chronology. A main commit may predate
+  // the latest production promotion without implying that parity was restored.
+  const provableLag = parity === 'DIFFERENT' &&
+    deployedMs !== null && committedMs !== null && nowMs !== null &&
+    committedMs <= nowMs && deployedMs <= nowMs &&
+    nowMs - deployedMs > 2 * 60 * 60 * 1000
   return {
     parity,
     mainSha,
