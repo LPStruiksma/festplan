@@ -21,10 +21,11 @@ describe('production deployment parity', () => {
     assert.equal(r.owner, 'festplan-deploy-operator')
     assert.equal(r.priority, 'priority:max')
   })
-  it('does not alarm an unproven lag from just a different hash', () => {
+  it('does not reset a stale live promotion clock when main has a recent commit', () => {
     const r = evaluateDeployment({ main: { ...main, committedAt: '2026-12-08T21:30:00Z' }, production: live, now })
     assert.equal(r.parity, 'DIFFERENT')
-    assert.equal(r.lagAlert, false)
+    assert.equal(r.lagAlert, true)
+    assert.equal(r.lastLiveProgressAt, '2026-12-08T17:00:00.000Z')
   })
   it('keeps UNKNOWN distinct when production evidence is unavailable', () => {
     const r = evaluateDeployment({ main, production: null, now, productionError: 'HTTP 503 from deployment API' })
