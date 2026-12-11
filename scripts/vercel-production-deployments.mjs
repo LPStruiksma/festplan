@@ -46,8 +46,8 @@ export async function resolveProductionAlias({ host, lookup, read }) {
     throw new Error(`Production alias ${normalizedHost} missing deploymentId: ${JSON.stringify(alias)}`)
   }
   const deployment = await read(alias.deploymentId)
-  if (deployment?.uid !== alias.deploymentId) {
-    throw new Error(`Production alias ${normalizedHost} deployment ID mismatch: expected ${alias.deploymentId}, received ${deployment?.uid}`)
+  if ((deployment?.uid ?? deployment?.id) !== alias.deploymentId) {
+    throw new Error(`Production alias ${normalizedHost} deployment ID mismatch: expected ${alias.deploymentId}, received ${deployment?.uid ?? deployment?.id}`)
   }
   const state = deployment.readyState ?? deployment.state
   if (state !== 'READY') {
