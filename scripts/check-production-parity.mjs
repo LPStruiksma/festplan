@@ -11,7 +11,7 @@ const githubToken = process.env.GITHUB_TOKEN
 
 async function json(url, headers) {
   const response = await fetch(url, { headers, signal: AbortSignal.timeout(15000) })
-  if (!response.ok) throw new Error(`GET ${new URL(url).pathname}: HTTP ${response.status} ${response.statusText}`)
+  if (!response.ok) {\n    const error = new Error(`GET ${new URL(url).pathname}: HTTP ${response.status} ${response.statusText}`)\n    error.status = response.status\n    throw error\n  }
   return response.json()
 }
 const sha = value => /^[a-f0-9]{40}$/i.test(value ?? '') ? value : null
