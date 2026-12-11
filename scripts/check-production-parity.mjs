@@ -40,11 +40,12 @@ if (!token || !project || !host) {
 } else {
   try {
     const headers = { authorization: `Bearer ${token}` }
-    const teamQuery = team ? `?teamId=${encodeURIComponent(team)}` : ''
+    const teamQuery = team ? `teamId=${encodeURIComponent(team)}&` : ''
     const details = await resolveProductionAlias({
       host,
-      lookup: normalizedHost => json(`https://api.vercel.com/v4/aliases/${encodeURIComponent(normalizedHost)}${teamQuery}`, headers),
-      read: deploymentId => json(`https://api.vercel.com/v13/deployments/${encodeURIComponent(deploymentId)}${teamQuery}`, headers),
+      projectId: project,
+      lookup: normalizedHost => json(`https://api.vercel.com/v4/aliases/${encodeURIComponent(normalizedHost)}?${teamQuery}projectId=${encodeURIComponent(project)}`, headers),
+      read: deploymentId => json(`https://api.vercel.com/v13/deployments/${encodeURIComponent(deploymentId)}${team ? `?teamId=${encodeURIComponent(team)}` : ''}`, headers),
     })
     production = {
       sha: sha(details.gitSource?.sha ?? details.meta?.githubCommitSha),
