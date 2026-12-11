@@ -27,3 +27,31 @@ export async function findLiveDeployment({ host, list }) {
     cursor = next
   }
 }
+
+
+// Vercel's deployment-list summaries need not include aliases. Resolve the
+// configured production hostname itself; never infer production from recency.
+export async function resolveProductionAlias({ host, lookup, read }) {
+  const normalizedHost = host.replace(/^https?:\/\//i, '').replace(/\/$/, '').toLowerCase()
+  let alias
+  try {
+    alias = await lookup(normalizedHost)
+  } catch (error) {
+    if (error?.status === 404) {
+      throw new Error(`Production alias ${normalizedHost} not found: ${error.message}`, { cause: error })
+    }
+    throw error
+  }
+  if (!alias || typeof alias.deploymentId !== 'string' || !alias.deploymentId) {
+    throw new Error(`Production alias ${normalizedHost} missing deploymentId: ${JSON.stringify(alias)}`)
+  }
+  const deployment = await read(alias.deploymentId)
+  if (deployment?.uid !== alias.deploymentId) {
+    throw new Error(`Production alias ${normalizedHost} deployment ID mismatch: expected ${alias.deploymentId}, received ${deployment?.uid}`)
+  }
+  const state = deployment.readyState ?? deployment.state
+  if (state !== 'READY') {
+    throw new Error(`Production alias ${normalizedHost} deployment not READY: ${state}`)
+  }
+  return deployment
+}
