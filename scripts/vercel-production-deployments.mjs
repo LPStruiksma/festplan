@@ -28,11 +28,13 @@ export async function findLiveDeployment({ host, list }) {
   }
 }
 
-
 // Vercel's deployment-list summaries need not include aliases. Resolve the
 // configured production hostname itself; never infer production from recency.
-export async function resolveProductionAlias({ host, lookup, read }) {
+export async function resolveProductionAlias({ host, projectId, lookup, read }) {
   const normalizedHost = host.replace(/^https?:\/\//i, '').replace(/\/$/, '').toLowerCase()
+  if (!projectId || typeof projectId !== 'string') {
+    throw new Error('Production alias lookup missing configured Vercel project ID')
+  }
   let alias
   try {
     alias = await lookup(normalizedHost)
@@ -45,9 +47,15 @@ export async function resolveProductionAlias({ host, lookup, read }) {
   if (!alias || typeof alias.deploymentId !== 'string' || !alias.deploymentId) {
     throw new Error(`Production alias ${normalizedHost} missing deploymentId: ${JSON.stringify(alias)}`)
   }
+  if (alias.projectId !== projectId) {
+    throw new Error(`Production alias ${normalizedHost} project ID mismatch: expected ${projectId}, received ${alias.projectId}`)
+  }
   const deployment = await read(alias.deploymentId)
   if ((deployment?.uid ?? deployment?.id) !== alias.deploymentId) {
     throw new Error(`Production alias ${normalizedHost} deployment ID mismatch: expected ${alias.deploymentId}, received ${deployment?.uid ?? deployment?.id}`)
+  }
+  if (deployment.projectId !== projectId) {
+    throw new Error(`Production alias ${normalizedHost} deployment project ID mismatch: expected ${projectId}, received ${deployment.projectId}`)
   }
   const state = deployment.readyState ?? deployment.state
   if (state !== 'READY') {
