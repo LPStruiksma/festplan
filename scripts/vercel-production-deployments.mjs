@@ -1,4 +1,4 @@
-// Find an explicitly aliased READY deployment without a bounded search window.
+// Legacy list helper retained for existing regression fixtures; production uses resolveProductionAlias.
 // Vercel v6 deployments pagination.next is the cursor for the next older page.
 export async function findLiveDeployment({ host, list }) {
   const normalizedHost = host.replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
@@ -26,4 +26,40 @@ export async function findLiveDeployment({ host, list }) {
     seen.add(String(next))
     cursor = next
   }
+}
+
+// Vercel's deployment-list summaries need not include aliases. Resolve the
+// configured production hostname itself; never infer production from recency.
+export async function resolveProductionAlias({ host, projectId, lookup, read }) {
+  const normalizedHost = host.replace(/^https?:\/\//i, '').replace(/\/$/, '').toLowerCase()
+  if (!projectId || typeof projectId !== 'string') {
+    throw new Error('Production alias lookup missing configured Vercel project ID')
+  }
+  let alias
+  try {
+    alias = await lookup(normalizedHost)
+  } catch (error) {
+    if (error?.status === 404) {
+      throw new Error(`Production alias ${normalizedHost} not found: ${error.message}`, { cause: error })
+    }
+    throw error
+  }
+  if (!alias || typeof alias.deploymentId !== 'string' || !alias.deploymentId) {
+    throw new Error(`Production alias ${normalizedHost} missing deploymentId: ${JSON.stringify(alias)}`)
+  }
+  if (alias.projectId !== projectId) {
+    throw new Error(`Production alias ${normalizedHost} project ID mismatch: expected ${projectId}, received ${alias.projectId}`)
+  }
+  const deployment = await read(alias.deploymentId)
+  if ((deployment?.uid ?? deployment?.id) !== alias.deploymentId) {
+    throw new Error(`Production alias ${normalizedHost} deployment ID mismatch: expected ${alias.deploymentId}, received ${deployment?.uid ?? deployment?.id}`)
+  }
+  if (deployment.projectId !== projectId) {
+    throw new Error(`Production alias ${normalizedHost} deployment project ID mismatch: expected ${projectId}, received ${deployment.projectId}`)
+  }
+  const state = deployment.readyState ?? deployment.state
+  if (state !== 'READY') {
+    throw new Error(`Production alias ${normalizedHost} deployment not READY: ${state}`)
+  }
+  return deployment
 }
