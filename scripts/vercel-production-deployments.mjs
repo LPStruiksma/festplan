@@ -1,4 +1,4 @@
-// Find an explicitly aliased READY deployment without a bounded search window.
+// Legacy list helper retained for existing regression fixtures; production uses resolveProductionAlias.
 // Vercel v6 deployments pagination.next is the cursor for the next older page.
 export async function findLiveDeployment({ host, list }) {
   const normalizedHost = host.replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
