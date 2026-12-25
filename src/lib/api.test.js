@@ -427,6 +427,19 @@ describe('fetchTimetable error vs absence contract', () => {
     await expect(fetchTimetable('does-not-exist')).resolves.toBeNull()
   })
 
+  test('updatedAt is the last change the server has a time for, or null', async () => {
+    const meta = { ...MOCK_METAS[0], updated_at: '2027-05-01T10:00:00+02:00' }
+    const slot = { artist: 'A', stage: null, day_index: 0, start_time: null, end_time: null }
+    const at = async (m, slots) => {
+      queryResponses.festival_meta = { data: m, error: null }
+      queryResponses.timetable_slots = { data: slots, error: null }
+      return (await fetchTimetable('alpha')).festival.updatedAt
+    }
+    expect(await at(meta, [slot])).toBe('2027-05-01T08:00:00.000Z')
+    expect(await at(meta, [slot, { ...slot, created_at: '2027-05-02T00:00:00Z' }])).toBe('2027-05-02T00:00:00.000Z')
+    expect(await at({ ...meta, updated_at: undefined }, [slot])).toBeNull()
+  })
+
   test('accepts a seeded festival with a genuinely empty, successful slot list', async () => {
     queryResponses.festival_meta = { data: MOCK_METAS[0], error: null }
     queryResponses.timetable_slots = { data: [], error: null }

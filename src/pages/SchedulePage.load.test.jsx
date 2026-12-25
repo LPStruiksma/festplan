@@ -14,11 +14,13 @@ vi.mock('../lib/realtime', () => ({
 vi.mock('../lib/schedule-store', () => ({
   loadSchedule: vi.fn(async () => ({ resolved: null, ratings: null })),
   loadFriends: vi.fn(async () => null),
-  saveResolution: vi.fn(),
+  savePick: vi.fn(),
+  cachePicks: vi.fn(),
   saveRating: vi.fn(),
   saveFestivalKey: vi.fn(),
   saveFriends: vi.fn(),
-  loadResolvedFromCache: vi.fn(() => ({})),
+  loadPicksFromCache: vi.fn(() => ({})),
+  loadLegacyPicksFromCache: vi.fn(() => ({})),
   loadRatingsFromCache: vi.fn(() => ({})),
   loadFriendsFromCache: vi.fn(() => []),
 }))

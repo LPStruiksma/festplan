@@ -1,10 +1,10 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { FEST_COLORS, FRIEND_COLORS, norm, toMins, overlaps, buildFinalSchedule, findDroppedPicks } from '../lib/festivals'
+import { FEST_COLORS, FRIEND_COLORS, norm, toMins, withPerformanceIds, findConflicts, chosenIn, buildFinalSchedule, findDroppedPicks, isPerformanceKey, earlierPick, migrateLegacyPicks } from '../lib/festivals'
 import { fetchTimetable } from '../lib/api'
 import {
-  loadSchedule, saveResolution, saveRating, saveFestivalKey,
-  loadResolvedFromCache, loadRatingsFromCache,
+  loadSchedule, savePick, saveRating, saveFestivalKey,
+  loadPicksFromCache, loadLegacyPicksFromCache, cachePicks, loadRatingsFromCache,
   loadFriends, saveFriends, loadFriendsFromCache,
 } from '../lib/schedule-store'
 import { createInvite } from '../lib/invites'
@@ -276,7 +276,11 @@ export default function SchedulePage({ session }) {
   const toastTimerRef = useRef(null)
 
   // ── Persisted state — lazy-init from localStorage cache ───────────────────
-  const [resolved, setResolved] = useState(() => loadResolvedFromCache(festId))
+  const [resolved, setResolved] = useState(() => loadPicksFromCache(festId, userId))
+  // Answers from builds that did not record the day (see migrateLegacyPicks).
+  const [legacy, setLegacy] = useState(() => loadLegacyPicksFromCache(festId))
+  // The timetable this device had before this visit, to compare the new one with.
+  const [previousFest] = useState(() => loadTimetableSnapshot(festId)?.festival ?? null)
   // Pick-again prompts the user chose to leave, keyed by conflict → the pick then.
   const [dismissedDropped, setDismissedDropped] = useState({})
   const [friends,  setFriends]  = useState(() => loadFriendsFromCache(festId))
@@ -299,12 +303,14 @@ export default function SchedulePage({ session }) {
       const row = payload.new
       if (!row || srcId !== userId) return
       const key = `${row.artist_a}|||${row.artist_b}`
-      setResolved(prev => ({ ...prev, [key]: row.chosen_artist }))
+      if (isPerformanceKey(row.artist_a)) setResolved(prev => ({ ...prev, [key]: row.chosen_artist }))
+      else if (row.artist_a) setLegacy(prev => ({ ...prev, [key]: { chosen: row.chosen_artist, at: row.updated_at ?? null } }))
     }
   })
 
   // ── Debounce timer maps ───────────────────────────────────────────────────
   const resolutionTimers = useRef({})
+  const pickedNow        = useRef({})  // picks made since this page opened
   const ratingTimers     = useRef({})
   const friendsTimer     = useRef(null)
 
@@ -320,8 +326,10 @@ export default function SchedulePage({ session }) {
   useEffect(() => {
     if (!userId || !festId) return
     saveFestivalKey(userId, festId)
-    loadSchedule(userId, festId).then(({ resolved: r, ratings: rt }) => {
-      if (r  !== null) setResolved(r)
+    loadSchedule(userId, festId).then(({ resolved: r, legacy: old, ratings: rt }) => {
+      // A pick made while this read was under way is newer than its answer.
+      if (r  !== null) setResolved({ ...r, ...pickedNow.current })
+      if (old) setLegacy(old)
       if (rt !== null) setRatings(rt)
     })
     loadFriends(userId, festId).then(f => {
@@ -331,15 +339,16 @@ export default function SchedulePage({ session }) {
 
   // ── Handlers ─────────────────────────────────────────────────────────────
 
-  const handleResolve = (conflictKey, chosenArtist) => {
+  const handleResolve = (clashKey, performanceId) => {
+    pickedNow.current = { ...pickedNow.current, [clashKey]: performanceId }
     setResolved(prev => {
-      const next = { ...prev, [conflictKey]: chosenArtist }
-      localStorage.setItem(`festplan_resolved_${festId}`, JSON.stringify(next))
+      const next = { ...prev, [clashKey]: performanceId }
+      cachePicks(festId, userId, next)
       return next
     })
-    clearTimeout(resolutionTimers.current[conflictKey])
-    resolutionTimers.current[conflictKey] = setTimeout(
-      () => saveResolution(userId, festId, conflictKey, chosenArtist), 500
+    clearTimeout(resolutionTimers.current[clashKey])
+    resolutionTimers.current[clashKey] = setTimeout(
+      () => savePick(userId, festId, clashKey, performanceId), 500
     )
   }
 
@@ -471,28 +480,42 @@ ${byDay.map(({ d, slots }) => `<h2>${d}</h2>${slots.map(s => `<div class="slot">
 
   // ── Derived data (all useMemo must precede any conditional return) ─────────
 
-  const matchedSlots = useMemo(() => {
-    if (!fest) return []
-    return fest.lineup.filter(s => myArtists.some(a => norm(a) === norm(s.artist)))
-  }, [fest, myArtists])
+  const lineup = useMemo(() => withPerformanceIds(fest), [fest])
 
-  const conflicts = useMemo(() => {
-    if (isLineupOnly) return []
-    const res = []
-    for (let i = 0; i < matchedSlots.length; i++)
-      for (let j = i + 1; j < matchedSlots.length; j++)
-        if (overlaps(matchedSlots[i], matchedSlots[j])) {
-          const key = [matchedSlots[i].artist, matchedSlots[j].artist].sort().join('|||')
-          if (!res.find(c => c.key === key)) res.push({ key, a: matchedSlots[i], b: matchedSlots[j] })
-        }
-    return res
-  }, [isLineupOnly, matchedSlots])
+  const matchedSlots = useMemo(() =>
+    lineup.filter(s => myArtists.some(a => norm(a) === norm(s.artist)))
+  , [lineup, myArtists])
+
+  const conflicts = useMemo(() =>
+    isLineupOnly ? [] : findConflicts(matchedSlots)
+  , [isLineupOnly, matchedSlots])
+
+  // Carry over the old answers that can mean only one performance, once, and
+  // only against a timetable that came fresh from the server.
+  useEffect(() => {
+    if (!fest || fromCache || isOffline()) return
+    const carried = migrateLegacyPicks(conflicts, resolved, legacy, { fest, previous: previousFest })
+    const keys = Object.keys(carried)
+    if (!keys.length) return
+    const next = { ...resolved, ...carried }
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setResolved(next)
+    cachePicks(festId, userId, next)
+    keys.forEach(key => savePick(userId, festId, key, carried[key]))
+  }, [fest, fromCache, conflicts, resolved, legacy, previousFest, festId, userId])
 
   const finalSchedule = useMemo(() =>
     buildFinalSchedule(matchedSlots, conflicts, resolved)
   , [matchedSlots, conflicts, resolved])
 
-  const unresolvedConflicts = conflicts.filter(c => !resolved[c.key])
+  const unresolvedConflicts = conflicts
+    .filter(c => !chosenIn(c, resolved))
+    .map(c => ({
+      ...c,
+      earlierPick: earlierPick(c, legacy),
+      // One of the two can be seen on another day too: say what the answer covers.
+      dayOnly: lineup.some(s => s.day !== c.a.day && [c.a.artist, c.b.artist].includes(s.artist)),
+    }))
 
   const droppedPicks = useMemo(() =>
     findDroppedPicks(finalSchedule, conflicts, resolved)
@@ -504,14 +527,13 @@ ${byDay.map(({ d, slots }) => `<h2>${d}</h2>${slots.map(s => `<div class="slot">
     ...friends.map((f, i) => ({ ...f, color: FRIEND_COLORS[i % FRIEND_COLORS.length] }))
   ], [myArtists, friends, fa])
 
-  const dayLineup = useMemo(() => {
-    if (!fest) return []
-    return isLineupOnly ? fest.lineup : fest.lineup.filter(s => s.day === day)
-  }, [fest, isLineupOnly, day])
-
-  const dayMatched = useMemo(() =>
-    isLineupOnly ? finalSchedule : finalSchedule.filter(s => s.day === day)
-  , [isLineupOnly, finalSchedule, day])
+  // Announced days work before any time is known. Acts without a day stay in
+  // view under every day; without any day at all there is one plain list.
+  const onADay = s => Number.isInteger(s.day) && s.day >= 0 && s.day < (fest?.days?.length || 0)
+  const hasDays = !isLineupOnly || lineup.some(onADay)
+  const dayLineup  = hasDays ? lineup.filter(s => s.day === day) : lineup
+  const dayMatched = hasDays ? finalSchedule.filter(s => s.day === day) : finalSchedule
+  const undatedLineup = isLineupOnly && hasDays ? lineup.filter(s => !onADay(s)) : []
 
   if (!fest) {
     if (festLoad === 'error') {
@@ -632,6 +654,8 @@ ${byDay.map(({ d, slots }) => `<h2>${d}</h2>${slots.map(s => `<div class="slot">
             setViewMode={setViewMode}
             dayMatched={dayMatched}
             dayLineup={dayLineup}
+            hasDays={hasDays}
+            undatedLineup={undatedLineup}
             myArtists={myArtists}
             ratings={ratings}
             onRate={handleRate}

@@ -76,6 +76,7 @@ function writeIdentity(payload) {
   switch (payload?.type) {
     case 'rating':     return JSON.stringify(['rating', userId, a, b])      // user, fest, artist
     case 'resolution': return JSON.stringify(['resolution', userId, a, b])  // user, fest, conflictKey
+    case 'pick':       return JSON.stringify(['pick', userId, a, b])        // user, fest, clashKey
     case 'friends':    return JSON.stringify(['friends', userId, a])        // user, fest
     case 'artists':    return JSON.stringify(['artists', userId])           // user
     default:           return null

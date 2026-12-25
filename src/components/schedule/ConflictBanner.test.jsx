@@ -19,8 +19,8 @@ function makeConflict(artistA, slotA, artistB, slotB) {
   const key = [artistA, artistB].sort().join('|||')
   return {
     key,
-    a: { artist: artistA, stage: slotA.stage, start: slotA.start, end: slotA.end, day: slotA.day ?? 0 },
-    b: { artist: artistB, stage: slotB.stage, start: slotB.start, end: slotB.end, day: slotB.day ?? 0 },
+    a: { performanceId: `set of ${artistA}`, artist: artistA, stage: slotA.stage, start: slotA.start, end: slotA.end, day: slotA.day ?? 0 },
+    b: { performanceId: `set of ${artistB}`, artist: artistB, stage: slotB.stage, start: slotB.start, end: slotB.end, day: slotB.day ?? 0 },
   }
 }
 
@@ -77,7 +77,7 @@ describe('ConflictBanner', () => {
 
   // ── Click → onResolve ───────────────────────────────────────────────────────
 
-  test('clicking the first option calls onResolve with (conflictKey, artistName)', () => {
+  test('clicking the first option calls onResolve with (conflictKey, performanceId)', () => {
     const onResolve = vi.fn()
     render(<ConflictBanner conflicts={[C1]} fest={FEST} fa="#c8f400" onResolve={onResolve} />)
 
@@ -86,16 +86,16 @@ describe('ConflictBanner', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Choose Radiohead instead of Bicep/ }))
 
     expect(onResolve).toHaveBeenCalledTimes(1)
-    expect(onResolve).toHaveBeenCalledWith(C1.key, 'Radiohead')
+    expect(onResolve).toHaveBeenCalledWith(C1.key, 'set of Radiohead')
   })
 
-  test('clicking the second option calls onResolve with that artist instead', () => {
+  test('clicking the second option calls onResolve with that performance instead', () => {
     const onResolve = vi.fn()
     render(<ConflictBanner conflicts={[C1]} fest={FEST} fa="#c8f400" onResolve={onResolve} />)
 
     fireEvent.click(screen.getByRole('button', { name: /^Choose Bicep instead of Radiohead/ }))
 
-    expect(onResolve).toHaveBeenCalledWith(C1.key, 'Bicep')
+    expect(onResolve).toHaveBeenCalledWith(C1.key, 'set of Bicep')
   })
 
   test('onResolve is not called before any button is clicked', () => {
@@ -194,7 +194,7 @@ describe('ConflictBanner', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /See Bicep instead/ }))
 
-    expect(onResolve).toHaveBeenCalledWith(C1.key, 'Bicep')
+    expect(onResolve).toHaveBeenCalledWith(C1.key, 'set of Bicep')
   })
 
   test('"Leave it" dismisses the prompt without changing the pick', () => {
@@ -242,8 +242,8 @@ describe('ConflictBanner', () => {
       // jsdom does not synthesize the native button click following a key press.
       fireEvent.click(button)
     }
-    expect(onResolve).toHaveBeenNthCalledWith(1, C1.key, 'Bicep')
-    expect(onResolve).toHaveBeenNthCalledWith(2, C2.key, 'FKA twigs')
+    expect(onResolve).toHaveBeenNthCalledWith(1, C1.key, 'set of Bicep')
+    expect(onResolve).toHaveBeenNthCalledWith(2, C2.key, 'set of FKA twigs')
     expect(onResolve).toHaveBeenCalledTimes(2)
   })
 
@@ -265,7 +265,7 @@ describe('ConflictBanner', () => {
       fireEvent.click(button)
     }
     expect(onResolve).toHaveBeenCalledTimes(1)
-    expect(onResolve).toHaveBeenCalledWith(C1.key, 'Bicep')
+    expect(onResolve).toHaveBeenCalledWith(C1.key, 'set of Bicep')
     expect(onDismissDropped).toHaveBeenCalledTimes(1)
     expect(onDismissDropped).toHaveBeenCalledWith(C1.key)
   })
@@ -296,4 +296,19 @@ describe('ConflictBanner', () => {
     expect(container).not.toHaveTextContent('undefined')
   })
 
+
+  // ── What an answer covers (festplan#7) ──────────────────────────────────────
+
+  test('says which day the choice counts for when an artist plays again', () => {
+    const { rerender } = render(<ConflictBanner conflicts={[{ ...C1, dayOnly: true }]} fest={FEST} onResolve={() => {}} />)
+    expect(screen.getByText(/This choice counts for Fri Apr 10 only/)).toBeInTheDocument()
+    rerender(<ConflictBanner conflicts={[C1]} fest={FEST} onResolve={() => {}} />)
+    expect(screen.queryByText(/This choice counts for/)).not.toBeInTheDocument()
+  })
+
+  test('an answer without a day is shown as a hint and still asked', () => {
+    render(<ConflictBanner conflicts={[{ ...C1, earlierPick: 'Bicep' }]} fest={FEST} onResolve={() => {}} />)
+    expect(screen.getByText(/before, but that answer did not say for which set/)).toHaveTextContent('You chose Bicep before')
+    expect(screen.getAllByRole('button')).toHaveLength(2)
+  })
 })

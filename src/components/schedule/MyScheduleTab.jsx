@@ -1,5 +1,6 @@
 import React from 'react'
 import { T } from '../../lib/ui'
+import { norm } from '../../lib/festivals'
 import { useIsMobile } from '../../lib/use-is-mobile'
 import DaySelector from './DaySelector'
 import ViewToggle from './ViewToggle'
@@ -46,6 +47,9 @@ function formatFestivalDates(startDate, endDate) {
  *   setViewMode   — (mode) => void
  *   dayMatched    — conflict-resolved slots for the selected day (or all for lineup-only)
  *   dayLineup     — all slots for the selected day (full lineup, not just mine)
+ *   hasDays       — acts belong to announced days, so show the day selector; false
+ *                   for a lineup without any day (default: the full timetable)
+ *   undatedLineup — acts of a lineup with days whose own day is not announced yet
  *   myArtists     — user's saved artist list
  *   ratings       — { [artistName]: 1–5 }
  *   onRate        — (artist, stars) => void
@@ -56,7 +60,7 @@ function formatFestivalDates(startDate, endDate) {
 export default function MyScheduleTab({
   isLineupOnly, fa, fest,
   day, setDay, viewMode, setViewMode,
-  dayMatched, dayLineup, myArtists,
+  dayMatched, dayLineup, hasDays = !isLineupOnly, undatedLineup = [], myArtists,
   ratings, onRate,
   friends, allParticipants, finalSchedule,
 }) {
@@ -65,9 +69,12 @@ export default function MyScheduleTab({
   // supplies the conflict-resolved selection for the current day.
   const [picksOnly, setPicksOnly] = React.useState(false)
   const visibleLineup = picksOnly ? dayMatched : dayLineup
+  const visibleUndated = picksOnly
+    ? undatedLineup.filter(s => myArtists.some(a => norm(a) === norm(s.artist)))
+    : undatedLineup
   // A lineup-only festival with no returned acts has not announced anyone yet.
   // This is a festival-level state, distinct from "timetable coming soon".
-  const lineupNotAnnounced = isLineupOnly && dayLineup.length === 0
+  const lineupNotAnnounced = isLineupOnly && !hasDays && dayLineup.length === 0
 
   if (lineupNotAnnounced) {
     const dates = formatFestivalDates(fest?.startDate, fest?.endDate)
@@ -134,8 +141,8 @@ export default function MyScheduleTab({
         </div>
       )}
 
-      {/* Day selector + view toggle — only for full-timetable festivals */}
-      {!isLineupOnly && (
+      {/* Day selector as soon as days are announced; the grid needs times */}
+      {hasDays && (
         <div className="fp-animate-in fp-stagger-2" style={{
           display: 'flex',
           justifyContent: 'space-between',
@@ -151,7 +158,7 @@ export default function MyScheduleTab({
             finalSchedule={finalSchedule}
             fa={fa}
           />
-          <ViewToggle viewMode={viewMode} onViewChange={setViewMode} />
+          {!isLineupOnly && <ViewToggle viewMode={viewMode} onViewChange={setViewMode} />}
         </div>
       )}
 
@@ -194,7 +201,7 @@ export default function MyScheduleTab({
           }}>
             {dayLineup.length === 0
               ? 'No acts are scheduled for this day yet.'
-              : (isLineupOnly
+              : (!hasDays
                   ? 'None of your artists are on this lineup.'
                   : 'None of your artists play on this day.')}
           </div>
@@ -217,6 +224,23 @@ export default function MyScheduleTab({
             myArtists={myArtists}
             fa={fa}
           />
+      )}
+
+      {visibleUndated.length > 0 && (
+        <section aria-labelledby="fp-undated" style={{ marginTop: 22 }}>
+          <h2 id="fp-undated" style={{
+            margin: '0 0 10px', fontFamily: T.body, fontSize: 11, fontWeight: 800,
+            letterSpacing: 1.5, textTransform: 'uppercase', color: 'var(--fp-text-dim)',
+          }}>Day not announced yet</h2>
+          <ListView
+            dayLineup={visibleUndated}
+            myArtists={myArtists}
+            fa={fa}
+            ratings={ratings}
+            onRate={onRate}
+            groupPeople={friends.length > 0 ? allParticipants : null}
+          />
+        </section>
       )}
 
       {dayMatched.length > 0 && (

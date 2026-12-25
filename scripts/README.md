@@ -9,9 +9,9 @@ Utility scripts for the Festplan backend.
 Seeds one festival edition into Supabase in three modes:
 - **Date-only** (`stages: []`, `lineup: []` and verified `startDate`/`endDate`): upserts **festival_meta only**. Existing `timetable_slots` are never deleted or inserted, even on re-import.
 - **Untimed lineup** (`stages: []`, non-empty `lineup` with only `artist` and zero-based `day` per row): upserts metadata and replaces only this edition's slots, writing null stage/start/end values.
-- **Full lineup** (both arrays non-empty): upserts metadata, then **replaces** only that edition's timetable via delete and batched insert (existing behaviour).
+- **Full lineup** (both arrays non-empty): upserts metadata, then **replaces** only that edition's timetable.
 
-All three modes converge on repeat import by festival key. Both lineup replacements are non-atomic: a failed insert after deletion can leave partial rows; plan recovery and rerun the correct file. Never import an old untimed snapshot over a newer timed timetable.
+All three modes converge on repeat import by festival key. A lineup replacement keeps the previous edition or ends in the new one: the file is validated first (one set per artist per day), the new lineup is written in one statement over the present rows, rows left over from a longer lineup go in one delete, and the result is read back. If a step fails, the previous rows and festival details are put back and the error says so. Only a script that dies between the write and the delete leaves cancelled acts next to the complete new lineup; run the same file again. Never import an old untimed snapshot over a newer timed timetable.
 
 ### Prerequisites
 
@@ -134,8 +134,8 @@ authorized operator separately import the generated file, e.g. in staging:
 node --env-file=.env scripts/seed-festival.mjs /tmp/bestkeptsecret-2027-untimed.json
 ```
 
-Both lineup modes replace that edition's rows non-atomically (delete then batch
-insert). Never replace a newer timed timetable with an older untimed file.
+Both lineup modes replace that edition's rows and put the previous ones back if a
+step fails (see the top of this page). Never replace a newer timed timetable with an older untimed file.
 Production import remains a separate authorized operation; this preparation
 command does not authorize or perform it.
 

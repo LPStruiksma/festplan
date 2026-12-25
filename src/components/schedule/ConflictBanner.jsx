@@ -5,10 +5,12 @@ import { T } from '../../lib/ui'
  * Amber warning section shown above the tabs when there are unresolved conflicts.
  *
  * Props:
- *   conflicts  — array of { key, a, b } (unresolved only — parent filters)
+ *   conflicts  — array of { key, a, b, earlierPick, dayOnly } (unresolved only —
+ *                parent filters). earlierPick: the artist an older answer named,
+ *                dayOnly: one of the two also plays on another day
  *   fest       — festival object (needs .days for the day label)
  *   fa         — festival accent colour (accepted, currently unused)
- *   onResolve  — (conflictKey, chosenArtist) => void
+ *   onResolve  — (conflictKey, performanceId) => void
  *   droppedPicks     — array of { conflict, picked, other }: picks whose winner
  *                      lost another clash, leaving the slot empty (optional)
  *   onDismissDropped — (conflictKey) => void, hides that pick-again prompt
@@ -73,6 +75,10 @@ export default function ConflictBanner({ conflicts, fest, onResolve, droppedPick
             fontSize: 13, color: 'var(--fp-warn)', marginBottom: 12, lineHeight: 1.5,
           }}>
             <strong>{c.a.artist}</strong> and <strong>{c.b.artist}</strong> overlap{sharedDay ? ` on ${sharedDay}` : ''}. Who do you want to see?
+            {c.dayOnly && sharedDay && <> This choice counts for {sharedDay} only.</>}
+            {c.earlierPick && <div style={{ marginTop: 6, color: 'var(--fp-text)' }}>
+              You chose <strong>{c.earlierPick}</strong> before, but that answer did not say for which set. Please choose again.
+            </div>}
           </div>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             {[c.a, c.b].map((slot, index) => {
@@ -81,7 +87,7 @@ export default function ConflictBanner({ conflicts, fest, onResolve, droppedPick
               return (
               <button key={index} type="button"
                 aria-label={[`Choose ${slot.artist} instead of ${other.artist}`, ...details].join(', ')}
-                onClick={() => onResolve(c.key, slot.artist)}
+                onClick={() => onResolve(c.key, slot.performanceId)}
                 style={{
                   background: 'var(--fp-s2)',
                   color: 'var(--fp-text)',
@@ -140,7 +146,7 @@ export default function ConflictBanner({ conflicts, fest, onResolve, droppedPick
           </div>
           <button type="button"
             aria-label={[`See ${other.artist} instead of ${picked.artist}`, ...otherDetails].join(', ')}
-            onClick={() => onResolve(conflict.key, other.artist)} style={{
+            onClick={() => onResolve(conflict.key, other.performanceId)} style={{
             background: 'none', color: 'var(--fp-text)',
             border: '1px solid var(--fp-border)', borderRadius: 'var(--fp-radius-md)',
             padding: '8px 12px', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: T.body,

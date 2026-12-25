@@ -1,5 +1,8 @@
 import { describe, test, expect } from 'vitest'
-import { norm, toMins, overlaps, buildFinalSchedule, findDroppedPicks } from './festivals'
+import {
+  norm, toMins, overlaps, buildFinalSchedule, findDroppedPicks,
+  withPerformanceIds, findConflicts, chosenIn, isPerformanceKey, earlierPick, migrateLegacyPicks,
+} from './festivals'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // norm — case-insensitive artist name normalisation
@@ -159,10 +162,10 @@ describe('overlaps', () => {
 // buildFinalSchedule — resolved clash picks; seed data: Best Kept Secret 2026
 // ─────────────────────────────────────────────────────────────────────────────
 describe('buildFinalSchedule', () => {
-  const bigThief = { artist: 'Big Thief',         stage: 'Main Stage', day: 0, start: '21:30', end: '23:00' }
-  const fjm      = { artist: 'Father John Misty', stage: 'Patronaat',  day: 0, start: '21:30', end: '22:30' }
-  const ravyn    = { artist: 'Ravyn Lenae',       stage: 'Greenhouse', day: 0, start: '22:30', end: '00:00' }
-  const loner    = { artist: 'Clipse',            stage: 'Main Stage', day: 1, start: '20:00', end: '21:00' }
+  const bigThief = { performanceId: 'Big Thief', artist: 'Big Thief',         stage: 'Main Stage', day: 0, start: '21:30', end: '23:00' }
+  const fjm      = { performanceId: 'Father John Misty', artist: 'Father John Misty', stage: 'Patronaat',  day: 0, start: '21:30', end: '22:30' }
+  const ravyn    = { performanceId: 'Ravyn Lenae', artist: 'Ravyn Lenae',       stage: 'Greenhouse', day: 0, start: '22:30', end: '00:00' }
+  const loner    = { performanceId: 'Clipse', artist: 'Clipse',            stage: 'Main Stage', day: 1, start: '20:00', end: '21:00' }
   const slots = [bigThief, fjm, ravyn, loner]
   const key = (a, b) => [a.artist, b.artist].sort().join('|||')
   const conflicts = [
@@ -215,10 +218,10 @@ describe('buildFinalSchedule', () => {
 // findDroppedPicks — clash picks whose winner was dropped by another clash
 // ─────────────────────────────────────────────────────────────────────────────
 describe('findDroppedPicks', () => {
-  const bigThief = { artist: 'Big Thief',         stage: 'Main Stage', day: 0, start: '21:30', end: '23:00' }
-  const fjm      = { artist: 'Father John Misty', stage: 'Patronaat',  day: 0, start: '21:30', end: '22:30' }
-  const ravyn    = { artist: 'Ravyn Lenae',       stage: 'Greenhouse', day: 0, start: '22:30', end: '00:00' }
-  const loner    = { artist: 'Clipse',            stage: 'Main Stage', day: 1, start: '20:00', end: '21:00' }
+  const bigThief = { performanceId: 'Big Thief', artist: 'Big Thief',         stage: 'Main Stage', day: 0, start: '21:30', end: '23:00' }
+  const fjm      = { performanceId: 'Father John Misty', artist: 'Father John Misty', stage: 'Patronaat',  day: 0, start: '21:30', end: '22:30' }
+  const ravyn    = { performanceId: 'Ravyn Lenae', artist: 'Ravyn Lenae',       stage: 'Greenhouse', day: 0, start: '22:30', end: '00:00' }
+  const loner    = { performanceId: 'Clipse', artist: 'Clipse',            stage: 'Main Stage', day: 1, start: '20:00', end: '21:00' }
   const slots = [bigThief, fjm, ravyn, loner]
   const key = (a, b) => [a.artist, b.artist].sort().join('|||')
   const btFjm   = { key: key(bigThief, fjm),   a: bigThief, b: fjm }
@@ -260,5 +263,119 @@ describe('findDroppedPicks', () => {
     const resolved = { [btFjm.key]: 'Big Thief', [btRavyn.key]: 'Ravyn Lenae' }
     expect(findDroppedPicks(buildFinalSchedule(slots, cs, resolved), cs, resolved))
       .toEqual([{ conflict: flipped, picked: bigThief, other: fjm }])
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Performances: an answer counts for one set on one day (festplan#7)
+// ─────────────────────────────────────────────────────────────────────────────
+describe('performances', () => {
+  const set = (artist, day, start = '22:00', end = '23:00', stage = 'Park') => ({ artist, day, stage, start, end })
+  const fest = (lineup, days = ['Sat', 'Sun', 'Mon']) => ({ days, lineup })
+  const names = slots => slots.map(s => `${s.artist}${s.day}`)
+
+  test('B over A on Saturday leaves A on Sunday', () => {
+    const slots = withPerformanceIds(fest([set('A', 0), set('B', 0), set('A', 1)]))
+    const [clash, ...more] = findConflicts(slots)
+    expect(more).toEqual([])
+    expect(names(buildFinalSchedule(slots, [clash], { [clash.key]: clash.b.performanceId }))).toEqual(['B0', 'A1'])
+  })
+
+  test('the same two artists on both days are two questions with two answers', () => {
+    const slots = withPerformanceIds(fest([set('A', 0), set('B', 0), set('A', 1), set('B', 1)]))
+    const [sat, sun] = findConflicts(slots)
+    expect(sat.key).not.toBe(sun.key)
+    const resolved = { [sat.key]: sat.a.performanceId, [sun.key]: sun.b.performanceId }
+    expect(names(buildFinalSchedule(slots, [sat, sun], resolved))).toEqual(['A0', 'B1'])
+  })
+
+  test('an id survives a changed time, stage, order and day position, and tells the days apart', () => {
+    const [a, , a2] = withPerformanceIds(fest([set('A', 0), set('B', 0), set('A', 1)]))
+    expect(a.performanceId).not.toBe(a2.performanceId)
+    const later = withPerformanceIds({ days: ['Fri', 'Sat', 'Sun'], lineup: [set('A', 2), set('A', 1, '22:15', '23:15', 'Tent')] })
+    expect(later.map(s => s.performanceId)).toEqual([a2.performanceId, a.performanceId])
+  })
+
+  test('two sets of one artist on one day, and days with one label, stay apart', () => {
+    const slots = withPerformanceIds(fest([set('A', 0), set('A', 0, '22:30', '23:30', 'Tent'), set('A', 1)], ['Day', 'Day']))
+    expect(new Set(slots.map(s => s.performanceId)).size).toBe(3)
+    const [clash] = findConflicts(slots)
+    expect(buildFinalSchedule(slots, [clash], { [clash.key]: clash.b.performanceId }).map(s => s.stage)).toEqual(['Tent', 'Park'])
+  })
+
+  test('ids are plain ASCII without a pipe, in the order the database wants', () => {
+    const slots = withPerformanceIds(fest([set('A|||B', 0), set('Sigur Rós 😀', 0), set('aphex', 0), set('\uffeeZ', 0)], ['Zaterdág']))
+    for (const { performanceId } of slots) {
+      expect(performanceId).toMatch(/^v2:[ -{}~]+$/)
+      expect(isPerformanceKey(performanceId)).toBe(true)
+    }
+    for (const { key } of findConflicts(slots)) {
+      const [a, b] = key.split('|||')
+      expect(a < b).toBe(true)  // ASCII: the same order as COLLATE "C"
+    }
+    expect(isPerformanceKey('A|||B')).toBe(false)
+  })
+
+  test('acts without a time never clash; touching sets do not either', () => {
+    expect(findConflicts(withPerformanceIds(fest([set('A', 0, null, null), set('B', 0, null, null), set('C', 0)])))).toEqual([])
+    expect(findConflicts(withPerformanceIds(fest([set('A', 0, '21:00', '22:00'), set('B', 0)])))).toEqual([])
+    expect(findConflicts(withPerformanceIds(fest([set('A', 0, '23:30', '01:00'), set('B', 0, '00:30', '02:00')])))).toHaveLength(1)
+  })
+
+  test('an answer that names neither side leaves the question open', () => {
+    const slots = withPerformanceIds(fest([set('A', 0), set('B', 0)]))
+    const [clash] = findConflicts(slots)
+    expect(chosenIn(clash, { [clash.key]: 'B' })).toBeNull()
+    expect(names(buildFinalSchedule(slots, [clash], { [clash.key]: 'B' }))).toEqual(['A0', 'B0'])
+  })
+
+  test('no festival yet gives no slots', () => {
+    expect(withPerformanceIds(null)).toEqual([])
+  })
+})
+
+describe('answers from before v2', () => {
+  const set = (artist, day, start = '22:00', stage = 'Park') => ({ artist, day, stage, start, end: '23:00' })
+  const lineup = [set('A', 0), set('B', 0), set('A', 1)]
+  const fest = { days: ['Sat', 'Sun'], lineup, updatedAt: '2027-05-01T00:00:00.000Z' }
+  const legacy = { 'A|||B': { chosen: 'B', at: '2027-05-02T00:00:00.000Z' } }
+  const run = ({ now = fest, previous = fest, old = legacy, resolved = {} } = {}) => {
+    const conflicts = findConflicts(withPerformanceIds(now))
+    return { conflicts, found: migrateLegacyPicks(conflicts, resolved, old, { fest: now, previous }) }
+  }
+
+  test('one possible set and an unchanged timetable: carried over', () => {
+    const { conflicts: [clash], found } = run()
+    expect(found).toEqual({ [clash.key]: clash.b.performanceId })
+  })
+
+  test('two possible sets: asked again, and the old answer is only a hint', () => {
+    const now = { ...fest, lineup: [...lineup, set('B', 1)] }
+    const { conflicts, found } = run({ now, previous: now })
+    expect(conflicts).toHaveLength(2)
+    expect(found).toEqual({})
+    expect(conflicts.map(c => earlierPick(c, legacy))).toEqual(['B', 'B'])
+  })
+
+  test.each([
+    ['the timetable changed after the answer', { now: { ...fest, updatedAt: '2027-05-03T00:00:00.000Z' } }],
+    ['the server gave no time for the timetable', { now: { ...fest, updatedAt: null } }],
+    ['only this device has the answer', { old: { 'A|||B': { chosen: 'B', at: null } } }],
+    ['this device never saw the timetable', { previous: null }],
+    ['a set moved without a trace on the server', { previous: { ...fest, lineup: [set('A', 0), set('B', 0, '21:00'), set('A', 1)] } }],
+    ['the days were renamed', { previous: { ...fest, days: ['Fri', 'Sat'] } }],
+    ['the answer names neither artist', { old: { 'A|||B': { chosen: 'C', at: legacy['A|||B'].at } } }],
+  ])('%s: asked again', (_name, change) => {
+    expect(run(change).found).toEqual({})
+  })
+
+  test('an answer in the current format is never replaced', () => {
+    const { conflicts: [clash] } = run()
+    expect(run({ resolved: { [clash.key]: clash.a.performanceId } }).found).toEqual({})
+  })
+
+  test('artist names that make the old key ambiguous are asked again', () => {
+    const now = { ...fest, lineup: [set('A|', 0), set('B', 0)] }
+    expect(run({ now, previous: now, old: { 'A||||B': { chosen: 'B', at: legacy['A|||B'].at } } }).found).toEqual({})
   })
 })

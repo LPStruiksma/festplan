@@ -29,7 +29,7 @@ describe('loadSchedule festival query and service-worker cache', () => {
   })
 
   it('filters both schedule tables by the festival_key column', async () => {
-    const resolutions = readChain([{ artist_a: 'A', artist_b: 'B', chosen_artist: 'A' }])
+    const resolutions = readChain([{ artist_a: 'A', artist_b: 'B', chosen_artist: 'A', updated_at: 't' }])
     const ratings = readChain([{ artist_name: 'A', rating: 5 }])
     supabase.from.mockReturnValueOnce(resolutions).mockReturnValueOnce(ratings)
 
@@ -39,7 +39,7 @@ describe('loadSchedule festival query and service-worker cache', () => {
     expect(supabase.from).toHaveBeenNthCalledWith(2, 'artist_ratings')
     expect(resolutions.eq.mock.calls).toEqual([['user_id', 'user-1'], ['festival_key', 'festival-1']])
     expect(ratings.eq.mock.calls).toEqual([['user_id', 'user-1'], ['festival_key', 'festival-1']])
-    expect(result).toEqual({ resolved: { 'A|||B': 'A' }, ratings: { A: 5 } })
+    expect(result).toEqual({ resolved: {}, legacy: { 'A|||B': { chosen: 'A', at: 't' } }, ratings: { A: 5 } })
   })
 
   it('does not overwrite local resolutions when the resolutions read came from cache', async () => {
@@ -49,7 +49,7 @@ describe('loadSchedule festival query and service-worker cache', () => {
     supabase.from.mockReturnValueOnce(readChain([{ artist_a: 'A', artist_b: 'B', chosen_artist: 'A' }]))
       .mockReturnValueOnce(readChain([]))
 
-    expect(await loadSchedule('user-1', 'festival-1')).toEqual({ resolved: null, ratings: {} })
+    expect(await loadSchedule('user-1', 'festival-1')).toEqual({ resolved: null, legacy: null, ratings: {} })
     expect(JSON.parse(localStorage.getItem('festplan_resolved_festival-1'))).toEqual({ 'A|||B': 'B' })
   })
 })

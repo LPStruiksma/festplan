@@ -5,48 +5,17 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { prepareAnnouncedLineup } from './prepare-announced-lineup.mjs'
 import { seedFestival } from './seed-festival.mjs'
+import { fakeFestivalDb } from '../test/fake-festival-db.mjs'
 
 const seedPath = join(import.meta.dirname, 'festivals', 'bestkeptsecret-2027.json')
 const sidecarPath = join(import.meta.dirname, 'festivals', 'bestkeptsecret-2027-announced.json')
 const cliPath = join(import.meta.dirname, 'prepare-announced-lineup.mjs')
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
-const silent = { log: () => {}, write: () => {} }
+const silent = { log: () => {} }
 const dates = ['2027-06-11', '2027-06-12', '2027-06-13']
 
-function fakeDatabase() {
-  const other = { festival_key: 'bestkeptsecret', artist: 'Other edition', stage: 'Main', day_index: 0, start_time: '20:00', end_time: '21:00' }
-  const slots = [other]
-  const metadata = new Map()
-  const operations = []
-  return {
-    other, slots, metadata, operations,
-    from(table) {
-      operations.push(table)
-      if (table === 'festival_meta') return {
-        async upsert(row, opts) {
-          expect(opts.onConflict).toBe('festival_key')
-          metadata.set(row.festival_key, row)
-          return { error: null }
-        },
-      }
-      if (table === 'timetable_slots') return {
-        delete: () => ({
-          async eq(column, key) {
-            expect(column).toBe('festival_key')
-            expect(key).toBe('bestkeptsecret-2027')
-            slots.splice(0, slots.length, ...slots.filter(row => row[column] !== key))
-            return { error: null }
-          },
-        }),
-        async insert(batch) {
-          slots.push(...batch)
-          return { error: null }
-        },
-      }
-      throw new Error('Unexpected table: ' + table)
-    },
-  }
-}
+const other = { festival_key: 'bestkeptsecret', artist: 'Other edition', stage: 'Main', day_index: 0, start_time: '20:00', end_time: '21:00' }
+const fakeDatabase = () => fakeFestivalDb([other])
 
 describe('prepare announced lineup', () => {
   it('converts the official 64-artist snapshot and imports it twice without touching the previous edition', async () => {
@@ -67,11 +36,11 @@ describe('prepare announced lineup', () => {
     }))
     const db = fakeDatabase()
     expect(await seedFestival(seed, db, silent)).toEqual({ mode: 'metadata-only', inserted: 0 })
-    expect(db.operations).toEqual(['festival_meta'])
-    expect(db.slots).toEqual([db.other])
+    expect(db.names()).toEqual(['meta-upsert'])
+    expect(db.slots()).toEqual([other])
     for (let i = 0; i < 2; i++) {
       expect(await seedFestival(prepared, db, silent)).toEqual({ mode: 'untimed-lineup', inserted: 64 })
-      expect(db.slots).toEqual([db.other, ...rows])
+      expect(db.slots()).toEqual([other, ...rows])
       expect(db.metadata.get(seed.id)).toMatchObject({ stages: [], days: seed.days, start_date: seed.startDate, end_date: seed.endDate })
       expect(db.metadata.size).toBe(1)
     }
@@ -103,12 +72,12 @@ describe('prepare announced lineup', () => {
     ['already untimed seed', { lineup: [{ artist: 'A', day: 0 }] }, {}],
   ])('rejects %s before the importer can access the DB', async (_label, seedOverrides, sidecarOverrides) => {
     const db = fakeDatabase()
-    const before = structuredClone(db.slots)
+    const before = db.slots()
     await expect(async () => seedFestival(prepareAnnouncedLineup(
       { ...read(seedPath), ...seedOverrides }, { ...read(sidecarPath), ...sidecarOverrides },
     ), db, silent)).rejects.toThrow()
     expect(db.operations).toEqual([])
-    expect(db.slots).toEqual(before)
+    expect(db.slots()).toEqual(before)
   })
 
   it('CLI emits only validated JSON, leaves inputs unchanged, and is timezone independent', () => {
