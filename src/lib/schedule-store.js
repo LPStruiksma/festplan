@@ -1,5 +1,6 @@
 import { trackRead } from './cache-source'
 import { supabase } from './supabase'
+import { isPerformanceKey } from './festivals'
 import { withSync, registerWriteHandler } from './sync-state'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -9,7 +10,11 @@ import { withSync, registerWriteHandler } from './sync-state'
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const LS_FESTIVAL_KEY  = 'festplan_festival'
-const lsResolvedKey = festKey => `festplan_resolved_${festKey}`
+// Answers to clashes. v2 keys them by performance; the key without a version holds
+// answers from older builds by artist name and is only read, never written.
+const PICKS_VERSION  = 2
+const lsPicksKey    = festKey => `festplan_picks_v${PICKS_VERSION}_${festKey}`
+const lsLegacyKey   = festKey => `festplan_resolved_${festKey}`
 const lsRatingsKey  = festKey => `festplan_ratings_${festKey}`
 const lsFriendsKey  = festKey => `festplan_friends_${festKey}`
 
@@ -19,15 +24,40 @@ const lsFriendsKey  = festKey => `festplan_friends_${festKey}`
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Read the resolved-conflicts map for a festival from localStorage.
- * Returns {} if nothing is cached or the cache is corrupt.
+ * Read this user's clash picks for a festival from localStorage.
+ * Returns {} if nothing is cached, the cache is corrupt, or it is another
+ * user's (localStorage survives a sign-out).
  *
  * @param {string} festKey
- * @returns {{ [conflictKey: string]: string }}
+ * @param {string} [userId]
+ * @returns {{ [clashKey: string]: string }}  clash key → chosen performance id
  */
-export function loadResolvedFromCache(festKey) {
+export function loadPicksFromCache(festKey, userId) {
   try {
-    return JSON.parse(localStorage.getItem(lsResolvedKey(festKey)) || '{}')
+    const saved = JSON.parse(localStorage.getItem(lsPicksKey(festKey)) || 'null')
+    return saved?.version === PICKS_VERSION && saved.userId === (userId ?? null) ? saved.picks || {} : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Keep this user's clash picks for a festival on this device. */
+export function cachePicks(festKey, userId, picks) {
+  localStorage.setItem(lsPicksKey(festKey),
+    JSON.stringify({ version: PICKS_VERSION, userId: userId ?? null, picks }))
+}
+
+/**
+ * Answers an older build kept on this device, by artist pair. They have no
+ * time, so they are only a hint: see migrateLegacyPicks in festivals.js.
+ *
+ * @param {string} festKey
+ * @returns {{ [pairKey: string]: { chosen: string, at: null } }}
+ */
+export function loadLegacyPicksFromCache(festKey) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(lsLegacyKey(festKey)) || '{}') || {}
+    return Object.fromEntries(Object.entries(saved).map(([key, chosen]) => [key, { chosen, at: null }]))
   } catch {
     return {}
   }
@@ -64,11 +94,7 @@ export function loadFriendsFromCache(festKey) {
 }
 
 // Internal write helpers — not exported; components write through the
-// handler functions (handleResolve / handleRate) which call these directly.
-function cacheResolved(festKey, resolved) {
-  localStorage.setItem(lsResolvedKey(festKey), JSON.stringify(resolved))
-}
-
+// handler functions (handleRate and the friends handlers) which call these directly.
 function cacheRatings(festKey, ratings) {
   localStorage.setItem(lsRatingsKey(festKey), JSON.stringify(ratings))
 }
@@ -86,7 +112,9 @@ function cacheFriends(festKey, friends) {
  * Runs the resolutions and ratings fetches in parallel.
  *
  * Returns:
- *   resolved — { [conflictKey]: chosenArtist } | null (null = fetch failed)
+ *   resolved — { [clashKey]: performanceId }        | null (null = fetch failed)
+ *   legacy   — { [pairKey]: { chosen, at } }        | null (null = fetch failed)
+ *              answers of older builds, by artist pair without a day
  *   ratings  — { [artistName]: stars }         | null (null = fetch failed)
  *
  * On success the results are also written back into localStorage so the
@@ -94,17 +122,17 @@ function cacheFriends(festKey, friends) {
  *
  * @param {string} userId
  * @param {string} festKey
- * @returns {Promise<{ resolved: object|null, ratings: object|null }>}
+ * @returns {Promise<{ resolved: object|null, legacy: object|null, ratings: object|null }>}
  */
 export async function loadSchedule(userId, festKey) {
-  if (!userId || !festKey) return { resolved: null, ratings: null }
+  if (!userId || !festKey) return { resolved: null, legacy: null, ratings: null }
 
   const resRead = trackRead()
   const ratRead = trackRead()
   const [resResult, ratResult] = await Promise.allSettled([
     supabase
       .from('schedule_resolutions')
-      .select('artist_a, artist_b, chosen_artist')
+      .select('artist_a, artist_b, chosen_artist, updated_at')
       .eq('user_id', userId)
       .eq('festival_key', festKey)
       .abortSignal(resRead.signal),
@@ -116,9 +144,10 @@ export async function loadSchedule(userId, festKey) {
       .abortSignal(ratRead.signal),
   ])
 
-  // Reconstruct the frontend conflict key: "artistA|||artistB"
-  // artist_a < artist_b is guaranteed by the DB CHECK constraint so the
-  // join order matches what the frontend produces with .sort().join('|||').
+  // Reconstruct the frontend key: "a|||b". artist_a < artist_b is guaranteed by
+  // the DB CHECK constraint so the join order matches what the frontend produces
+  // with .sort().join('|||'). A row holds two performance ids (v2) or, from an
+  // older build, two artist names.
   // A read the service worker served from its cache (offline or slow
   // network) is never newer than this device's own localStorage copy, which
   // every local change updates at once: report it as "no server data" (null)
@@ -126,11 +155,18 @@ export async function loadSchedule(userId, festKey) {
   const resFromCache = resRead.fromCache()
   const ratFromCache = ratRead.fromCache()
 
-  const resolved = resResult.status === 'fulfilled' && !resResult.value.error && !resFromCache
-    ? Object.fromEntries(
-        resResult.value.data.map(r => [`${r.artist_a}|||${r.artist_b}`, r.chosen_artist])
-      )
+  const rows = resResult.status === 'fulfilled' && !resResult.value.error && !resFromCache
+    ? resResult.value.data
     : null
+  // A pick only this device has is one that has not reached the server yet:
+  // picks are never deleted there. Keep it.
+  const resolved = rows && {
+    ...loadPicksFromCache(festKey, userId),
+    ...Object.fromEntries(rows.filter(r => isPerformanceKey(r.artist_a))
+      .map(r => [`${r.artist_a}|||${r.artist_b}`, r.chosen_artist])),
+  }
+  const legacy = rows && Object.fromEntries(rows.filter(r => !isPerformanceKey(r.artist_a))
+    .map(r => [`${r.artist_a}|||${r.artist_b}`, { chosen: r.chosen_artist, at: r.updated_at ?? null }]))
 
   const ratings = ratResult.status === 'fulfilled' && !ratResult.value.error && !ratFromCache
     ? Object.fromEntries(
@@ -138,7 +174,7 @@ export async function loadSchedule(userId, festKey) {
       )
     : null
 
-  if (resolved !== null) cacheResolved(festKey, resolved)
+  if (resolved !== null) cachePicks(festKey, userId, resolved)
   if (ratings  !== null) cacheRatings(festKey, ratings)
 
   if (resResult.status === 'fulfilled' && resResult.value.error)
@@ -146,7 +182,7 @@ export async function loadSchedule(userId, festKey) {
   if (ratResult.status === 'fulfilled' && ratResult.value.error)
     console.warn('[festplan] loadSchedule ratings:', ratResult.value.error.message)
 
-  return { resolved, ratings }
+  return { resolved, legacy, ratings }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -183,8 +219,10 @@ export async function saveFestivalKey(userId, festKey) {
   if (error) console.warn('[festplan] saveFestivalKey:', error.message)
 }
 
-// ── Resolution ───────────────────────────────────────────────────────────────
+// ── Clash picks ──────────────────────────────────────────────────────────────
 
+// Replays answers that an older build queued on this device, in that build's
+// own format (artist names). Nothing in this build queues one.
 async function _rawSaveResolution(userId, festKey, conflictKey, chosenArtist) {
   const [artist_a, artist_b] = conflictKey.split('|||')
   const { error } = await supabase
@@ -204,23 +242,42 @@ async function _rawSaveResolution(userId, festKey, conflictKey, chosenArtist) {
 
 registerWriteHandler('resolution', _rawSaveResolution)
 
+// v2 answers live in the same table, with performance ids where older builds
+// put artist names. The ids start with "v2:", so neither format reads the other.
+async function _rawSavePick(userId, festKey, clashKey, performanceId) {
+  const ids = clashKey.split('|||')
+  if (ids.length !== 2 || !ids.every(isPerformanceKey) || !ids.includes(performanceId))
+    throw new Error(`not a performance pick: ${clashKey} → ${performanceId}`)
+  const { error } = await supabase
+    .from('schedule_resolutions')
+    .upsert(
+      {
+        user_id:       userId,
+        festival_key:  festKey,
+        artist_a:      ids[0],
+        artist_b:      ids[1],
+        chosen_artist: performanceId,
+      },
+      { onConflict: 'user_id,festival_key,artist_a,artist_b' }
+    )
+  if (error) throw new Error(error.message)
+}
+
+registerWriteHandler('pick', _rawSavePick)
+
 /**
- * Upsert a single conflict resolution.
- *
- * conflictKey is the frontend's "[a, b].sort().join('|||')" string — already
- * alphabetically ordered, which matches the DB CHECK (artist_a < artist_b).
- * We split on '|||' to populate the two columns.
+ * Save the performance chosen in one clash.
  *
  * @param {string} userId
  * @param {string} festKey
- * @param {string} conflictKey   "ArtistA|||ArtistB" (A < B alphabetically)
- * @param {string} chosenArtist  Must equal ArtistA or ArtistB
+ * @param {string} clashKey       key from findConflicts(): two ids, sorted
+ * @param {string} performanceId  one of those two
  */
-export function saveResolution(userId, festKey, conflictKey, chosenArtist) {
+export function savePick(userId, festKey, clashKey, performanceId) {
   if (!userId || !festKey) return Promise.resolve()
   return withSync(
-    () => _rawSaveResolution(userId, festKey, conflictKey, chosenArtist),
-    { type: 'resolution', args: [userId, festKey, conflictKey, chosenArtist] }
+    () => _rawSavePick(userId, festKey, clashKey, performanceId),
+    { type: 'pick', args: [userId, festKey, clashKey, performanceId] }
   )
 }
 

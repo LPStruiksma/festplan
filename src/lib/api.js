@@ -98,7 +98,7 @@ export async function fetchTimetable(festivalId) {
 
   const { data: slots, error: slotsErr } = await supabase
     .from('timetable_slots')
-    .select('artist, stage, day_index, start_time, end_time')
+    .select('artist, stage, day_index, start_time, end_time, created_at')
     .eq('festival_key', festivalId)
     .abortSignal(slotsRead.signal)
 
@@ -108,6 +108,9 @@ export async function fetchTimetable(festivalId) {
   }
 
   const hasTimetable = slots.some(hasPublishedTimes)
+  // The last timetable change the server has a time for: a seed or an edit of the
+  // festival, or a slot that was added. (An edited or deleted slot leaves none.)
+  const changes = [meta.updated_at, ...slots.map(s => s.created_at)].map(t => Date.parse(t ?? '')).filter(t => !Number.isNaN(t))
 
   return {
     source: 'supabase',
@@ -135,6 +138,7 @@ export async function fetchTimetable(festivalId) {
         end:    s.end_time,
       })),
       hasTimetable,
+      updatedAt: changes.length ? new Date(changes.reduce((a, b) => Math.max(a, b))).toISOString() : null,
     },
   }
 }

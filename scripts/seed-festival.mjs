@@ -3,16 +3,20 @@
  * Seed one festival edition into Supabase.
  *
  * A verified date-only edition (empty stages AND lineup) upserts festival_meta
- * only. An untimed lineup (empty stages, artist/day rows) replaces this edition's
- * slots with null stage/times. Full lineups retain the existing timetable delete
- * + batch-insert replace. All validation runs before the first database operation.
+ * only and never reads or changes slots. An untimed lineup (empty stages,
+ * artist/day rows) gives this edition slots with null stage/times.
  *
- * Not atomic: a full-lineup import deletes the edition's slots, then inserts
- * batches. If a batch insert fails, the edition is left with only the batches
- * already inserted (other editions are never touched; the delete is an exact
- * festival_key match). The error names the failed batch. Recovery is to re-run
- * the same file once the database is reachable: delete + insert converges on
- * the same rows. A metadata-only import never deletes existing slots.
+ * Replacing a lineup keeps the previous one or ends in the new one:
+ *   1. the whole file is validated, then the edition's present rows are read;
+ *   2. the new lineup is written in ONE statement. It takes over the ids of the
+ *      present rows (the same artist and day first) and adds rows beyond them,
+ *      so there is no moment without a lineup and no partly written one;
+ *   3. only a shorter lineup has rows left over; they go in one delete;
+ *   4. the rows are read back and compared with the file.
+ * If 2, 3 or 4 fails, the previous rows and festival details are put back and
+ * the error says so. If the script itself dies between 2 and 3, acts that were
+ * cancelled are still listed next to the complete new lineup: run it again.
+ * Other editions are never touched.
  *
  * CLI (operator-controlled; do not run against production without approval):
  *   node --env-file=.env scripts/seed-festival.mjs <path-to-json>
@@ -26,7 +30,8 @@ const REQUIRED = ['id', 'name', 'location', 'days', 'stages', 'lineup']
 const SLOT_FIELDS = ['artist', 'day', 'start', 'end']
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const LOCAL_TIME = /^([01]\d|2[0-3]):[0-5]\d$/
-const BATCH_SIZE = 200
+const PAGE_SIZE = 500
+const SLOT_COLUMNS = ['festival_key', 'artist', 'stage', 'day_index', 'start_time', 'end_time']
 
 function nonemptyString(value) {
   return typeof value === 'string' && value.trim().length > 0
@@ -134,7 +139,77 @@ export function validateFestival(festival) {
     }
   })
 
+  // The table holds one row per artist per day (migration 0009).
+  const sets = new Set()
+  festival.lineup.forEach((slot, i) => {
+    const key = slotKey({ artist: slot.artist, day_index: slot.day })
+    if (sets.has(key)) throw new Error(`lineup[${i}] repeats "${slot.artist}" on day ${slot.day}; an artist can have one set per day`)
+    sets.add(key)
+  })
+
   return festival
+}
+
+const slotKey = row => JSON.stringify([row.day_index, row.artist])
+const slotValues = row => JSON.stringify(SLOT_COLUMNS.map(column => row[column] ?? null))
+
+async function readSlots(supabase, festKey) {
+  const rows = []
+  for (;;) {
+    const { data, error } = await supabase
+      .from('timetable_slots')
+      .select(['id', ...SLOT_COLUMNS].join(', '))
+      .eq('festival_key', festKey)
+      .order('id')
+      .range(rows.length, rows.length + PAGE_SIZE - 1)
+    if (error) throw new Error(`timetable_slots read failed: ${error.message}`)
+    rows.push(...data)
+    if (data.length < PAGE_SIZE) return rows
+  }
+}
+
+// One request is one statement: all of it lands or none of it. Rows without an
+// id get the column's default, a new one.
+async function writeSlots(supabase, rows, step) {
+  const { error } = await supabase
+    .from('timetable_slots')
+    .upsert(rows, { onConflict: 'id', defaultToNull: false })
+  if (error) throw new Error(`timetable_slots ${step} failed: ${error.message}`)
+}
+
+async function deleteSlots(supabase, ids, step) {
+  if (!ids.length) return
+  const { error } = await supabase.from('timetable_slots').delete().in('id', ids)
+  if (error) throw new Error(`timetable_slots ${step} failed: ${error.message}`)
+}
+
+async function upsertMeta(supabase, row) {
+  const { error } = await supabase.from('festival_meta').upsert(row, { onConflict: 'festival_key' })
+  if (error) throw new Error(`festival_meta upsert failed: ${error.message}`)
+}
+
+/**
+ * Give the new rows the ids of the present ones. The same artist and day keeps
+ * its id, so no step of the write meets the unique key of another row.
+ */
+export function planReplacement(present, wanted) {
+  const free = new Map()
+  const spare = []
+  for (const row of present) {
+    if (free.has(slotKey(row))) spare.push(row.id)
+    else free.set(slotKey(row), row.id)
+  }
+  const kept = wanted.map(row => {
+    const id = free.get(slotKey(row))
+    free.delete(slotKey(row))
+    return id
+  })
+  spare.push(...free.values())
+  const rows = wanted.map((row, i) => {
+    const id = kept[i] ?? spare.shift()
+    return id === undefined ? row : { id, ...row }
+  })
+  return { rows, leftover: spare }
 }
 
 /**
@@ -143,7 +218,6 @@ export function validateFestival(festival) {
  */
 export async function seedFestival(input, supabase, {
   log = console.log,
-  write = chunk => process.stdout.write(chunk),
 } = {}) {
   const festival = validateFestival(input)
   const festKey = festival.id
@@ -169,28 +243,20 @@ export async function seedFestival(input, supabase, {
     updated_at: new Date().toISOString(),
   }
 
-  const { error: metaErr } = await supabase
-    .from('festival_meta')
-    .upsert(metaRow, { onConflict: 'festival_key' })
-
-  if (metaErr) throw new Error(`festival_meta upsert failed: ${metaErr.message}`)
-  log('✅  festival_meta  — upserted 1 row')
-
   if (metadataOnly) {
     // Never delete, insert, or even query timetable_slots in this mode.
+    await upsertMeta(supabase, metaRow)
+    log('✅  festival_meta  — upserted 1 row')
     log('✅  timetable_slots — untouched (metadata-only edition)')
     return { mode: 'metadata-only', inserted: 0 }
   }
 
-  // Both lineup modes replace only this edition's existing slots.
-  const { error: delErr } = await supabase
-    .from('timetable_slots')
-    .delete()
-    .eq('festival_key', festKey)
+  const { data: previousMeta, error: readErr } = await supabase
+    .from('festival_meta').select('*').eq('festival_key', festKey).maybeSingle()
+  if (readErr) throw new Error(`festival_meta read failed: ${readErr.message}`)
+  const present = await readSlots(supabase, festKey)
 
-  if (delErr) throw new Error(`timetable_slots delete failed: ${delErr.message}`)
-
-  const rows = festival.lineup.map(slot => ({
+  const wanted = festival.lineup.map(slot => ({
     festival_key: festKey,
     artist: slot.artist,
     stage: untimedLineup ? null : (slot.stage ?? null),
@@ -198,22 +264,39 @@ export async function seedFestival(input, supabase, {
     start_time: untimedLineup ? null : slot.start,
     end_time: untimedLineup ? null : slot.end,
   }))
+  const { rows, leftover } = planReplacement(present, wanted)
 
-  let inserted = 0
-  for (let i = 0; i < rows.length; i += BATCH_SIZE) {
-    const batch = rows.slice(i, i + BATCH_SIZE)
-    const { error: insErr } = await supabase.from('timetable_slots').insert(batch)
-    if (insErr) {
-      throw new Error(`timetable_slots insert (batch ${Math.floor(i / BATCH_SIZE) + 1}) failed: ${insErr.message}`)
+  await upsertMeta(supabase, metaRow)
+  log('✅  festival_meta  — upserted 1 row')
+
+  try {
+    await writeSlots(supabase, rows, 'write')
+    await deleteSlots(supabase, leftover, 'delete')
+    const now = await readSlots(supabase, festKey)
+    if (JSON.stringify(now.map(slotValues).sort()) !== JSON.stringify(wanted.map(slotValues).sort())) {
+      throw new Error(`timetable_slots check failed: ${now.length} rows in the database are not the ${wanted.length} of the file`)
     }
-    inserted += batch.length
-    write(`\r    Inserting… ${inserted} / ${rows.length} slots`)
+  } catch (err) {
+    // Put the previous edition back: its rows first, then what was added.
+    try {
+      if (present.length) await writeSlots(supabase, present, 'restore')
+      const before = new Set(present.map(row => row.id))
+      const added = (await readSlots(supabase, festKey)).map(row => row.id).filter(id => !before.has(id))
+      await deleteSlots(supabase, added, 'restore')
+      if (previousMeta) await upsertMeta(supabase, previousMeta)
+    } catch (restoreErr) {
+      throw new Error(`${err.message}. Putting the previous lineup back failed too: ${restoreErr.message}. Run the same file again.`, { cause: err })
+    }
+    throw new Error(`${err.message}. ${previousMeta
+      ? `The previous edition is back (${present.length} slots).`
+      : 'This is a new edition: only its festival details are saved, without a lineup.'}`, { cause: err })
   }
+  const inserted = rows.length
 
   const mode = untimedLineup ? 'untimed-lineup' : 'full-lineup'
   log(untimedLineup
-    ? `\n✅  timetable_slots — replaced with ${inserted} untimed lineup rows`
-    : `\n✅  timetable_slots — replaced with ${inserted} rows`)
+    ? `✅  timetable_slots — replaced with ${inserted} untimed lineup rows`
+    : `✅  timetable_slots — replaced with ${inserted} rows`)
   if (!untimedLineup) log(`\n🎉  Done — "${festival.name}" is live in Supabase.\n`)
   return { mode, inserted }
 }
